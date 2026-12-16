@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout yuai-source-cpp
+        uses: actions/checkout@v4
+        with:
+          path: yuai-source-cpp
+
+      - name: Checkout yuai
+        uses: actions/checkout@v4
+        with:
+          repository: yuai-design/yuai
+          path: yuai
+
+      - name: Build libyuai
+        run: cargo build --release --manifest-path yuai/Cargo.toml
+
+      - name: Build and run C++20 smoke test
+        working-directory: yuai-source-cpp
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/yuai/target/release
+        run: c++ -std=c++20 -Iinclude tests/test_source.cpp -L../yuai/target/release -lyuai -Wl,-rpath,$PWD/../yuai/target/release -o test_source && ./test_source
