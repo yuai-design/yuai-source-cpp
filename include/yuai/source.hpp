@@ -70,6 +70,84 @@ inline std::string json_escape(std::string_view s) {
     return out;
 }
 
+inline std::string base64_encode(const Bytes& data) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 3 <= data.size()) {
+        uint32_t n = (static_cast<uint32_t>(data[i]) << 16) |
+                     (static_cast<uint32_t>(data[i + 1]) << 8) |
+                     static_cast<uint32_t>(data[i + 2]);
+        out.push_back(kAlphabet[(n >> 18) & 0x3F]);
+        out.push_back(kAlphabet[(n >> 12) & 0x3F]);
+        out.push_back(kAlphabet[(n >> 6) & 0x3F]);
+        out.push_back(kAlphabet[n & 0x3F]);
+        i += 3;
+    }
+    if (i < data.size()) {
+        uint32_t n = static_cast<uint32_t>(data[i]) << 16;
+        if (i + 1 < data.size()) {
+            n |= static_cast<uint32_t>(data[i + 1]) << 8;
+        }
+        out.push_back(kAlphabet[(n >> 18) & 0x3F]);
+        out.push_back(kAlphabet[(n >> 12) & 0x3F]);
+        out.push_back(i + 1 < data.size() ? kAlphabet[(n >> 6) & 0x3F] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+inline Bytes base64_decode(std::string_view input) {
+    auto decode_char = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    Bytes out;
+    out.reserve((input.size() * 3) / 4);
+    uint32_t val = 0;
+    int bits = -8;
+    for (unsigned char c : input) {
+        if (c == '=' || c == '\r' || c == '\n' || c == ' ' || c == '\t') {
+            if (c == '=') break;
+            continue;
+        }
+        int d = decode_char(c);
+        if (d < 0) {
+            throw std::runtime_error("yuai::base64_decode: invalid base64 character");
+        }
+        val = (val << 6) | static_cast<uint32_t>(d);
+        bits += 6;
+        if (bits >= 0) {
+            out.push_back(static_cast<uint8_t>((val >> bits) & 0xFF));
+            bits -= 8;
+        }
+    }
+    return out;
+}
+
+struct HandoffEnvelope {
+    uint32_t version = 1;
+    std::string bundle_url;
+    std::string snapshot;
+    std::string bridge_url;
+    std::string mode = "hydrate";
+
+    std::string to_json() const {
+        return "{\"version\":" + std::to_string(version) +
+               ",\"bundle_url\":" + json_escape(bundle_url) +
+               ",\"snapshot\":" + json_escape(snapshot) +
+               ",\"bridge_url\":" + json_escape(bridge_url) +
+               ",\"mode\":" + json_escape(mode.empty() ? std::string_view("hydrate") : std::string_view(mode)) +
+               "}";
+    }
+};
+
 inline Bytes compile(std::string_view source) {
     if (source.empty()) {
         throw std::runtime_error("yuai::compile: empty source");
@@ -172,6 +250,24 @@ public:
         return vm;
     }
 
+    static Vm restore_from_handoff(const Bytes& bundle, std::string_view snapshot_b64) {
+        Bytes decoded = base64_decode(snapshot_b64);
+        if (decoded.size() > 32) {
+            YuaiVmHandle* h = yuai_vm_restore(
+                bundle.data(), bundle.size(), decoded.data() + 32, decoded.size() - 32);
+            if (h) {
+                Vm vm;
+                vm.handle_ = h;
+                return vm;
+            }
+        }
+        return restore(bundle, decoded);
+    }
+
+    static Vm restore_from_handoff(const Bytes& bundle, const HandoffEnvelope& envelope) {
+        return restore_from_handoff(bundle, envelope.snapshot);
+    }
+
     void close() noexcept {
         if (handle_) {
             yuai_vm_free(handle_);
@@ -239,6 +335,30 @@ public:
         Bytes out(ptr, ptr + out_len);
         yuai_bytes_free(ptr, out_len);
         return out;
+    }
+
+    HandoffEnvelope handoff(
+        std::string_view secret,
+        std::string_view bundle_url,
+        std::string_view bridge_url,
+        std::string_view mode = "hydrate") const {
+        Bytes snap = snapshot();
+        Bytes signed_snap = sign_snapshot(snap, secret);
+        HandoffEnvelope env;
+        env.version = 1;
+        env.bundle_url = std::string(bundle_url);
+        env.snapshot = base64_encode(signed_snap);
+        env.bridge_url = std::string(bridge_url);
+        env.mode = mode.empty() ? "hydrate" : std::string(mode);
+        return env;
+    }
+
+    std::string handoff_json(
+        std::string_view secret,
+        std::string_view bundle_url,
+        std::string_view bridge_url,
+        std::string_view mode = "hydrate") const {
+        return handoff(secret, bundle_url, bridge_url, mode).to_json();
     }
 
 private:

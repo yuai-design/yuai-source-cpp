@@ -90,6 +90,18 @@ component Main {
     auto restored = yuai::Vm::restore(bundle, verified);
     assert(restored.tree_json().find("Hi Bjarne C++") != std::string::npos);
 
-    std::cout << "PASS: C++20 source host + snapshot signing + restore verified.\n";
+    auto env = vm.handoff("secret-key", "/assets/app.ybc", "/_yuai/bridge");
+    assert(env.version == 1);
+    assert(env.bundle_url == "/assets/app.ybc");
+    assert(env.bridge_url == "/_yuai/bridge");
+    assert(env.mode == "hydrate");
+    std::string env_json = vm.handoff_json("secret-key", "/assets/app.ybc", "/_yuai/bridge");
+    assert(env_json.find("\"version\":1") != std::string::npos);
+    assert(env_json.find("\"mode\":\"hydrate\"") != std::string::npos);
+
+    auto client_vm = yuai::Vm::restore_from_handoff(bundle, env);
+    assert(client_vm.tree_json().find("Hi Bjarne C++") != std::string::npos);
+
+    std::cout << "PASS: C++20 source host + snapshot signing + restore + yuai-wire/v1 handoff verified.\n";
     return 0;
 }
