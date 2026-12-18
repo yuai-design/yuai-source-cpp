@@ -36,6 +36,7 @@ static uint32_t extract_json_uint(const std::string& json, const std::string& ke
 
 int main() {
     const std::string src = R"YUAI(
+use generic.*
 source Greeter {
   query greeting(name: String) : String
   command rename(next: String) : Result(String, String) invalidates [greeting]
